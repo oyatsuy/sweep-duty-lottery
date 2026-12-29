@@ -265,7 +265,7 @@
           <textarea id="studentInput"></textarea>
 
           <label class="field-label" style="margin-top:16px;">不參與抽籤名單（老師直接指派工作，如班級幹部）</label>
-          <p class="hint">每行一位，格式「座號　工作說明」（說明可留空）。這些同學不會出現在抽籤隊伍裡，「工作總人數」的需求也會自動扣除他們，不用湊數。</p>
+          <p class="hint">每行一位，格式「座號　工作說明」（說明可留空）。這些同學不會出現在抽籤隊伍裡，「需抽籤人數」會自動扣除他們；工作清單不會自動減少，多出來的工作請自行刪除、合併，或把人數改成 0。</p>
           <textarea id="excludedInput" style="min-height:120px;" placeholder="例：01 班長，統籌督導不參與打掃"></textarea>
         </div>
         <div class="card">
@@ -510,8 +510,11 @@
   if(!Array.isArray(state.excluded)) state.excluded = [];
   if(!state.volunteered) state.volunteered = {};
 
-  function isExcluded(seat){ return state.excluded.some(function(e){ return e.seat===seat; }); }
-  function excludedNote(seat){ var e = state.excluded.filter(function(x){ return x.seat===seat; })[0]; return e ? e.note : ''; }
+  // 座號比對時不分「3」「03」「０３」，姓名則照原樣比對。
+  function seatKey(seat){ var t = String(seat).normalize('NFKC').trim(); return /^\d+$/.test(t) ? String(parseInt(t,10)) : t; }
+  function excludedEntry(seat){ var k = seatKey(seat); return state.excluded.filter(function(e){ return seatKey(e.seat)===k; })[0]; }
+  function isExcluded(seat){ return !!excludedEntry(seat); }
+  function excludedNote(seat){ var e = excludedEntry(seat); return e ? e.note : ''; }
   function activeStudents(){ return state.students.filter(function(s){ return !isExcluded(s); }); }
   function effectiveZoneOptions(){
     var opts = state.zoneOptions.slice();
@@ -579,6 +582,7 @@
       document.getElementById('panel-'+s).classList.toggle('active', s===step);
       document.querySelector('.step-btn[data-step="'+s+'"]').classList.toggle('active', s===step);
     });
+    if(step==='volunteer' || step==='draw') pruneAssignments();
     if(step==='volunteer') renderVolunteer();
     if(step==='draw') renderDraw();
     if(step==='result') renderResult();
@@ -767,16 +771,26 @@
   function totalJobCount(){ return state.jobs.reduce(function(sum,j){ return sum+(j.count||0); },0); }
   function renderSetupBanner(){
     var banner = document.getElementById('setupBanner');
-    var total = totalJobCount(), needed = activeStudents().length, excludedCount = state.excluded.length;
+    var total = totalJobCount(), needed = activeStudents().length, excludedCount = state.students.length - needed;
     var ok = total === needed && needed > 0;
     banner.innerHTML = '';
     var div = document.createElement('div');
     div.className = 'banner ' + (ok ? 'ok' : 'warn');
     var excludedSuffix = excludedCount ? ('　（全班 '+state.students.length+' 人，已扣除 '+excludedCount+' 位教師指派）') : '';
-    div.textContent = ok
-      ? ('✓ 工作總人數 ' + total + ' ／ 需抽籤人數 ' + needed + '，人數相符，可以開始抽籤' + excludedSuffix)
-      : ('工作總人數 ' + total + ' ／ 需抽籤人數 ' + needed + '　— 請調整人數使兩者相等' + excludedSuffix);
+    var diff = total - needed, text;
+    if(ok) text = '✓ 工作總人數 ' + total + ' ／ 需抽籤人數 ' + needed + '，人數相符，可以開始抽籤';
+    else if(needed === 0) text = '目前沒有需要抽籤的同學，請先填班級名單';
+    else if(diff > 0) text = '多了 ' + diff + ' 份工作：工作總人數 ' + total + '，需抽籤人數 ' + needed + '。請在上方工作清單刪除或合併 ' + diff + ' 份，或把不需要的工作人數改成 0';
+    else text = '少了 ' + (-diff) + ' 份工作：工作總人數 ' + total + '，需抽籤人數 ' + needed + '。請新增 ' + (-diff) + ' 份工作，或把需要多人的工作人數調高';
+    div.textContent = text + excludedSuffix;
     banner.appendChild(div);
+    var known = {}; state.students.forEach(function(n){ known[seatKey(n)] = true; });
+    var unknown = state.excluded.filter(function(e){ return !known[seatKey(e.seat)]; }).map(function(e){ return e.seat; });
+    if(unknown.length){
+      var div2 = document.createElement('div'); div2.className = 'banner warn';
+      div2.textContent = '「不參與抽籤名單」裡的 ' + unknown.join('、') + ' 不在班級名單中，所以沒有扣除，請確認座號或姓名是否打錯';
+      banner.appendChild(div2);
+    }
     document.getElementById('startDrawBtn').disabled = !ok;
   }
 
@@ -833,6 +847,22 @@
   // ---------- draw logic ----------
   function assignedCountFor(jobId){ var c=0; for(var k in state.assignments){ if(state.assignments[k]===jobId) c++; } return c; }
   function remainingFor(job){ return job.count - assignedCountFor(job.id); }
+  // 抽過或認領後又回去改設定時，清掉已失效的分配（同學不再參與抽籤、工作已刪除、或超過工作人數），
+  // 否則那些工作會一直被占住，後面的同學抽不到。超過人數時優先保留自願認領的。
+  function pruneAssignments(){
+    var active = {}, used = {}, kept = {};
+    activeStudents().forEach(function(n){ active[n] = true; });
+    var names = Object.keys(state.assignments).filter(function(n){ return active[n]; });
+    names = names.filter(function(n){ return state.volunteered[n]; }).concat(names.filter(function(n){ return !state.volunteered[n]; }));
+    names.forEach(function(n){
+      var id = state.assignments[n], job = jobById(id);
+      if(!job || (used[id]||0) >= job.count) return;
+      used[id] = (used[id]||0) + 1; kept[n] = id;
+    });
+    state.assignments = kept;
+    Object.keys(state.volunteered).forEach(function(n){ if(!(n in kept)) delete state.volunteered[n]; });
+    save();
+  }
   function buildPool(excludeJobId){
     var pool = [];
     state.jobs.forEach(function(job){
@@ -1091,7 +1121,7 @@
     save(); goStep('result');
   });
 
-  document.getElementById('backSetupBtn').addEventListener('click', function(){ goStep('setup'); });
+  document.getElementById('backSetupBtn').addEventListener('click', function(){ goStep('volunteer'); });
 
   // ---------- result ----------
   var resultSort = 'student';
