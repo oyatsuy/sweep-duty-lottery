@@ -414,6 +414,12 @@
           </div>
         </div>
 
+        <div class="btn-row no-print" style="margin:0 0 14px;">
+          <button class="btn btn-stamp btn-sm" id="copyHelperBtn" type="button">一鍵複製到小幫手</button>
+          <a class="btn btn-ghost btn-sm" id="openHelperLink" href="__HELPER_URL__" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">開啟小幫手 ↗</a>
+          <span id="copyHelperMsg" class="hint" role="status" style="margin:0;">複製全班結果，到小幫手「打掃 → 匯入掃地名單」貼上，按「預覽」確認後再匯入。</span>
+        </div>
+
         <div class="swapbox no-print">
           <label class="field-label" style="margin-bottom:0;">學生互換工作</label>
           <select id="swapA"></select>
@@ -1247,25 +1253,49 @@
 
   document.getElementById('printBtn').addEventListener('click', function(){ window.print(); });
 
-  document.getElementById('csvBtn').addEventListener('click', function(){
-    var mgrSel = document.getElementById('managerFilter');
+  // 欄位名稱與順序是小幫手「匯入掃地名單」要用的，不要更動。managerFilter 傳 'all' 就是全班。
+  function buildResultCsv(managerFilter){
     var lines = [['座號/姓名','分配工作','分區','方式','頻率','負責幹部','備註'].join(',')];
     state.students.forEach(function(name){
       var row;
       if(isExcluded(name)){
-        if(mgrSel.value!=='all' && mgrSel.value!==EXCLUDED_MANAGER_LABEL) return;
+        if(managerFilter!=='all' && managerFilter!==EXCLUDED_MANAGER_LABEL) return;
         row = [name, '教師指派', '', '教師指派', '', EXCLUDED_MANAGER_LABEL, excludedNote(name).replace(/,/g,'、')];
       } else {
         var jobId = state.assignments[name];
         var job = jobId ? jobById(jobId) : null;
         var mgr = job ? (job.manager||'') : '';
-        if(mgrSel.value!=='all' && mgr!==mgrSel.value) return;
+        if(managerFilter!=='all' && mgr!==managerFilter) return;
         var method = job ? (state.volunteered[name] ? '自願' : '抽籤') : '';
         row = [name, job? job.name:'', job? job.zone:'', method, job? freqLabel[job.freq]:'', mgr, job? (job.note||'').replace(/,/g,'、'):''];
       }
       lines.push(row.map(function(v){ return '"'+String(v).replace(/"/g,'""')+'"'; }).join(','));
     });
-    var csv = '﻿' + lines.join('\r\n');
+    return lines.join('\r\n');
+  }
+  function copyText(text){
+    function fallback(){
+      var ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      var ok = false; try{ ok = document.execCommand('copy'); }catch(e){}
+      document.body.removeChild(ta);
+      return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
+    }
+    if(navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text).catch(fallback);
+    return fallback();
+  }
+
+  document.getElementById('copyHelperBtn').addEventListener('click', function(){
+    var msg = document.getElementById('copyHelperMsg');
+    var undone = activeStudents().filter(function(n){ return !jobById(state.assignments[n]); });
+    if(undone.length){ msg.textContent = '還有 '+undone.length+' 位同學沒有工作（'+undone.slice(0,5).join('、')+(undone.length>5?'…':'')+'），請先抽完再複製'; return; }
+    copyText(buildResultCsv('all')).then(function(){
+      msg.textContent = '✓ 已複製全班 '+state.students.length+' 人，請到小幫手「打掃 → 匯入掃地名單」貼上，按「預覽」';
+    }).catch(function(){ msg.textContent = '這個瀏覽器不能自動複製，請改用「匯出 CSV」，再到小幫手選檔案匯入'; });
+  });
+
+  document.getElementById('csvBtn').addEventListener('click', function(){
+    var csv = '﻿' + buildResultCsv(document.getElementById('managerFilter').value);
     var msg = document.getElementById('csvMsg');
     msg.textContent = '存檔中…';
     saveFile('掃地工作分配表_第'+state.round+'輪.csv', csv, function(status, altName){
